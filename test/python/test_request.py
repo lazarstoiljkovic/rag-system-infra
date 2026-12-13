@@ -112,8 +112,8 @@ class LogItemTest(unittest.TestCase):
     REQ = {"question": "q", "variant": "B", "retrieval": "dense_bm25", "k": 5,
            "evalRunId": None}
     CTX = [{"rank": 1, "score": 0.873, "chunk_id": "d#00005", "chunk_type": "image",
-            "text": "caption", "image_ref": "images/d/000.png", "document_id": "d",
-            "page": 2}]
+            "text": "caption", "image_ref": "images/d/000.png", "image_kind": "chart",
+            "document_id": "d", "page": 2}]
 
     def _item(self, **kw):
         args = dict(query_id="id", created_at="2026-09-26T18:00:00+00:00",
@@ -131,6 +131,7 @@ class LogItemTest(unittest.TestCase):
         self.assertEqual(item["answer"], "odgovor [1]")
         self.assertEqual(item["contexts"][0]["text"], "caption")
         self.assertEqual(item["contexts"][0]["imageRef"], "images/d/000.png")
+        self.assertEqual(item["contexts"][0]["imageKind"], "chart")
         self.assertEqual(item["attachedImages"], ["images/d/000.png"])
 
     def test_float_postaje_decimal(self):

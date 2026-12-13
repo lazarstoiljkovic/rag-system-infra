@@ -1,4 +1,3 @@
-import * as fs from 'fs';
 import * as path from 'path';
 import * as cdk from 'aws-cdk-lib';
 import { PythonFunction, PythonLayerVersion } from '@aws-cdk/aws-lambda-python-alpha';
@@ -197,10 +196,10 @@ export class QueryStack extends cdk.Stack {
         // Adresa API-ja se zna tek pri deploy-u; stranica je cita pri ucitavanju.
         // Region ide u liniju "privatno hostovano" ispod odgovora.
         s3deploy.Source.jsonData('config.json', { apiUrl: `${this.api.url}query`, region: this.region }),
-        // Skup pitanja, za primere i predloge kad snimka merenja nema. Snimak
-        // (ui/snimljeno/, pravi ga evaluation/export_ui.py) ide sa ostatkom ui/.
-        s3deploy.Source.data('pitanja.json', fs.readFileSync(
-          path.join(__dirname, '..', 'corpus', 'demo', 'pitanja.json'), 'utf8')),
+        // Pitanja, merenja i korpus stranica cita iz snimka (ui/snimljeno/,
+        // u .gitignore-u; pravi ga evaluation/export_ui*.py, vidi
+        // evaluation/README.md), koji ide sa ostatkom ui/. Bez snimka radi
+        // samo pitanje uzivo.
       ],
     });
 

@@ -28,6 +28,8 @@ def to_document(chunk: Dict[str, Any]) -> Dict[str, Any]:
         "sparse_weights": chunk.get("sparse_weights") or {},
         "image_ref": chunk.get("image_ref"),
         "chunk_type": chunk.get("chunk_type"),
+        # diagram | chart za delove slika (CaptionChunk), inace None.
+        "image_kind": chunk.get("image_kind"),
         "document_id": chunk.get("document_id"),
         "chunk_id": chunk.get("chunk_id"),
         "source_uri": chunk.get("source_uri"),

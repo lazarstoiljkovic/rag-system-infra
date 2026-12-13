@@ -33,9 +33,13 @@ mkdir -p "$MODELS_DIR"
 # Podrazumevano uzima ~90% VRAM-a za sebe (tezine + KV cache) i drugi proces
 # onda ne moze da se pokrene. Ovo je najcesci uzrok "radi mi lokalno" kvara.
 #
-#   vLLM (Qwen2.5-VL-7B AWQ):  0.62 * 24GB ~ 14.9GB  (tezine ~5GB + KV cache)
-#   bge-m3 (fp16):                          ~4GB     (tezine ~2.3GB + aktivacije)
+#   vLLM (Qwen2.5-VL-7B AWQ):  0.62 * 24GB ~ 14.9GB  (tezine 6.45GiB + KV cache)
+#   bge-m3 (fp16):                          ~4GB     (tezine ~1.1GB + aktivacije)
 #   rezerva:                                ~3GB     (CUDA konteksti, fragmentacija)
+#
+# Tezine Qwen-a nisu ~5GB (cetvrtina od 16 bita), nego 6.45GiB: AWQ je 4-bitni
+# samo za jezicke slojeve, a vizuelni enkoder, embed_tokens i lm_head ostaju u
+# bf16 (izracunato iz zaglavlja safetensors fajlova pinovane revizije, 2026-12-13).
 # ---------------------------------------------------------------------------
 VLLM_GPU_FRACTION=0.62
 
@@ -43,7 +47,7 @@ VLLM_GPU_FRACTION=0.62
 # PyTorch-a koji dolazi uz AMI, da ga ne prepisu.
 #
 # hf_transfer osetno ubrzava skidanje tezina. Sa ASG min=0/max=1 svaka nova
-# instanca skida modele iznova (~8GB), pa ovo nije sitnica.
+# instanca skida modele iznova (~9.2GB), pa ovo nije sitnica.
 export HF_HUB_ENABLE_HF_TRANSFER=1
 
 # Sistemski `python3` na ovom AMI-ju je 3.12 i NEMA ensurepip, pa `python3 -m
@@ -121,6 +125,37 @@ fi
 "$EMBED_VENV/bin/pip" install $EMBED_PIN "huggingface_hub[hf_transfer]"
 
 # ---------------------------------------------------------------------------
+# Modeli, vezani za tacan commit na Hugging Face-u
+#
+# Paketi su pinovani gore, a bez ovoga modeli ne bi bili: nova instanca bi
+# skinula ono sto je TRENUTNO na `main` grani, pa bi izmena tezina, tokenizera
+# ili procesora od strane autora modela promenila merenje bez traga.
+#
+# Obe revizije su `main` na dan vezivanja (2026-12-13), a poslednja izmena oba
+# repozitorijuma prethodi svim merenjima (Qwen 2025-04-06, bge-m3 2024-07-03).
+# To su, dakle, tacno modeli nad kojima su merenja radjena.
+#
+# Skida se ovde, unapred, a servisi dobijaju LOKALNU putanju do snapshot-a.
+# Tako tezine, tokenizer i procesor sigurno dolaze iz iste revizije, bez
+# oslanjanja na to kako koji servis prosledjuje `revision` svojim delovima.
+# ---------------------------------------------------------------------------
+QWEN_MODEL=Qwen/Qwen2.5-VL-7B-Instruct-AWQ
+QWEN_REVISION=536a35794df8831aa814970ee8f89eff577e7718
+BGE_MODEL=BAAI/bge-m3
+BGE_REVISION=5617a9f61b028005a4858fdac845db406aefb181
+
+QWEN_PATH=$("$VLLM_VENV/bin/python" -c "
+from huggingface_hub import snapshot_download
+print(snapshot_download('$QWEN_MODEL', revision='$QWEN_REVISION'))")
+# Isti ignore_patterns koje FlagEmbedding sam koristi, plus ONNX kopija
+# modela (~2GB), koju FlagEmbedding ne ucitava.
+BGE_PATH=$("$EMBED_VENV/bin/python" -c "
+from huggingface_hub import snapshot_download
+print(snapshot_download('$BGE_MODEL', revision='$BGE_REVISION',
+      ignore_patterns=['flax_model.msgpack', 'rust_model.ot', 'tf_model.h5', 'onnx/*']))")
+echo "modeli: $QWEN_PATH | $BGE_PATH"
+
+# ---------------------------------------------------------------------------
 # Embedding servis (:8001)
 #
 # NIJE vLLM, iako serving sloj inace jeste. Razlog: vLLM embedding endpoint
@@ -141,7 +176,9 @@ from FlagEmbedding import BGEM3FlagModel
 
 app = FastAPI()
 # use_fp16 prepolovljuje zauzece VRAM-a uz zanemarljiv gubitak tacnosti.
-model = BGEM3FlagModel("BAAI/bge-m3", use_fp16=True)
+# BGE_M3_PATH je lokalni snapshot tacne revizije, skinut u bootstrap-u.
+# FlagEmbedding za postojecu putanju ne ide na Hugging Face.
+model = BGEM3FlagModel(os.environ["BGE_M3_PATH"], use_fp16=True)
 
 # FastAPI obicne (def) endpoint-e izvrsava u VISE NITI istovremeno, a model na
 # GPU-u nije bezbedan za paralelne pozive: 2026-09-26 je 11 istovremenih
@@ -202,6 +239,9 @@ PYEOF
 # ---------------------------------------------------------------------------
 # systemd jedinice
 # ---------------------------------------------------------------------------
+# Heredoc jedinica NIJE pod navodnicima (treba da razvije $VLLM_VENV i sl.),
+# pa u komentarima unutar njega ne sme biti backtick-ova: oni bi se izvrsili
+# kao komande u trenutku bootstrap-a.
 cat > /etc/systemd/system/vllm-qwen.service <<UNITEOF
 [Unit]
 Description=vLLM Qwen2.5-VL-7B-Instruct-AWQ (captioning i generisanje)
@@ -213,14 +253,17 @@ Environment=HF_HOME=$MODELS_DIR
 Environment=HF_HUB_ENABLE_HF_TRANSFER=1
 Environment=CUDA_HOME=$CUDA_HOME
 # systemd servisu daje minimalan PATH koji NE ukljucuje venv. flashinfer JIT
-# poziva `ninja` kao podproces i pada sa FileNotFoundError iako je ninja
+# poziva 'ninja' kao podproces i pada sa FileNotFoundError iako je ninja
 # uredno instaliran u $VLLM_VENV/bin. Zato eksplicitan PATH sa venv-om i
 # CUDA bin-om (zbog nvcc-a).
 Environment=PATH=$VLLM_VENV/bin:$CUDA_HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# --limit-mm-per-prompt trazi JSON, ne key=value. Oblik `image=4` vLLM 0.29
+# --limit-mm-per-prompt trazi JSON, ne key=value. Oblik 'image=4' vLLM 0.29
 # odbija sa "cannot be converted to <function loads>", jer vrednost provlaci
 # kroz json.loads. Provereno na instanci.
-ExecStart=$VLLM_VENV/bin/vllm serve Qwen/Qwen2.5-VL-7B-Instruct-AWQ \\
+# Lokalna putanja (tacna revizija), a ime prema klijentima ostaje isto:
+# Lambde salju "model": "$QWEN_MODEL", i tako se upisuje u query-log.
+ExecStart=$VLLM_VENV/bin/vllm serve $QWEN_PATH \\
+  --served-model-name $QWEN_MODEL \\
   --port 8000 \\
   --quantization awq \\
   --gpu-memory-utilization $VLLM_GPU_FRACTION \\
@@ -242,6 +285,7 @@ Wants=network-online.target
 [Service]
 Environment=HF_HOME=$MODELS_DIR
 Environment=HF_HUB_ENABLE_HF_TRANSFER=1
+Environment=BGE_M3_PATH=$BGE_PATH
 ExecStart=$EMBED_VENV/bin/uvicorn embedding_server:app --host 0.0.0.0 --port 8001
 WorkingDirectory=/opt
 Restart=on-failure
@@ -258,7 +302,7 @@ systemctl enable --now vllm-qwen.service bge-embed.service
 # Tag vllm-status=ready tek kad OBA servisa odgovore.
 #
 # Ucitavanje 7B modela u VRAM traje desetine sekundi do par minuta, a prvo
-# pokretanje jos i skida ~8GB tezina. Instanca u stanju "running" zato NE
+# pokretanje jos i skida ~9.2GB tezina. Instanca u stanju "running" zato NE
 # znaci da je spremna — Lambda koja krene ranije dobija connection refused.
 # ---------------------------------------------------------------------------
 TOKEN=$(curl -sX PUT "http://169.254.169.254/latest/api/token" \

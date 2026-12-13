@@ -97,8 +97,10 @@ def handler(event, _context):
         s3.get_object(Bucket=bucket, Key=key)["Body"].read()
     )
 
-    # Vreme indeksiranja se upisuje ovde, a ne pri ekstrakciji: zanima nas kad
-    # je dokument postao pretraziv, jer se po tome razdvajaju evaluacioni prolazi.
+    # Vreme indeksiranja se upisuje ovde, a ne pri ekstrakciji: belezi kad je
+    # dokument postao pretraziv. Za sada ga nista ne cita; evaluacioni prolazi
+    # se razdvajaju po `evalRunId` u query-log-u. `setdefault`, pa delovi koji
+    # vec nose vreme (npr. iz ponovljenog poziva) zadrzavaju svoje.
     now = datetime.now(timezone.utc).isoformat()
     for chunk in chunks:
         chunk.setdefault("ingested_at", now)

@@ -1,0 +1,13 @@
+# Lokalni bge-m3 za repliku pretrage (replica_embed.py), odvojeno od evaluation/.venv.
+# Provereno 2026-12-13 sa Python 3.9 na macOS-u (CPU). Servis na GPU-u koristi
+# FlagEmbedding (vidi vllm-bootstrap.sh); ovde je isti racun napisan direktno
+# nad transformers, da ne bi trebao ceo FlagEmbedding.
+#   python3 -m venv evaluation/.venv-replica
+#   evaluation/.venv-replica/bin/pip install -r evaluation/requirements-replica.txt
+torch==2.8.0
+transformers==4.57.6
+tokenizers==0.22.2
+safetensors==0.7.0
+huggingface_hub==0.36.2
+numpy==2.0.2
+regex==2026.1.15

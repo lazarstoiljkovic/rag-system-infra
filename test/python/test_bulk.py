@@ -77,6 +77,12 @@ class ToDocumentTest(unittest.TestCase):
         d = to_document(_chunk(ctype="image", image_ref="images/doc/000.png"))
         self.assertEqual(d["image_ref"], "images/doc/000.png")
 
+    def test_image_kind_se_prenosi(self):
+        c = _chunk(ctype="image", image_ref="images/doc/000.png")
+        c["image_kind"] = "chart"
+        self.assertEqual(to_document(c)["image_kind"], "chart")
+        self.assertIsNone(to_document(_chunk())["image_kind"])
+
     def test_nedostajuci_sparse_postaje_prazan_objekat(self):
         c = _chunk()
         c["sparse_weights"] = None

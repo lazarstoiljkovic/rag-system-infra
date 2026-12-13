@@ -138,9 +138,10 @@ def extract_docx(path: str, image_sink: ImageSink) -> List[Element]:
     flush_text()
 
     # Slike u DOCX-u nisu vezane za poziciju u telu na nacin koji python-docx
-    # lako daje, pa se citaju iz relacija dokumenta i dodaju na kraj. Posledica:
-    # `page` ostaje None za slike iz DOCX-a. Prihvatljivo, jer DOCX ionako nema
-    # fiksne stranice dok se ne renderuje.
+    # lako daje, pa se citaju iz relacija dokumenta i dodaju na kraj.
+    # `page` je None za SVE elemente iz DOCX-a (tekst, tabele i slike), ne samo
+    # za slike: DOCX nema fiksne stranice dok se ne renderuje. Posledica je da
+    # navod izvora za DOCX nema broj strane.
     for rel in document.part.rels.values():
         if "image" not in rel.reltype:
             continue

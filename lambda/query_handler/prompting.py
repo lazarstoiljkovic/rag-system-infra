@@ -57,6 +57,10 @@ _TYPE_LABELS = {"text": "tekst", "table": "tabela", "image": "slika, opis"}
 # nauporediva prolaza u `query-log`-u predstavila kao uporediva.
 #   1  delovi poruke bez razdvajanja (do 2026-10-02)
 #   2  svaki deo zavrsava praznim redom — vidi `_PART_END`
+# Povecava se pri SVAKOJ izmeni onoga sto model dobija, a nije u SYSTEM_PROMPT
+# (oblik poruke, broj slika, parametri generisanja). `ZlatniOblikTest` u
+# test_prompting.py zakljucava tacan oblik uz otisak glavnog merenja i pada
+# pri svakoj takvoj izmeni.
 PROMPT_FORMAT = 2
 
 # Sablon za razgovor modela Qwen2.5-VL tekstualne delove poruke spaja BEZ

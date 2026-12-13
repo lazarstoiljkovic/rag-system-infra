@@ -311,6 +311,26 @@ dize novi pokusaj. Ne verovati tom izlazu — gledati `journalctl`.
 | `/opt/vllm-venv` | `vllm==0.29.0`, `torch==2.13.0`, `transformers==5.17.0`, `flashinfer-python==0.6.18` |
 | `/opt/embed-venv` | `FlagEmbedding==1.4.2`, `torch==2.14.0`, `transformers==5.17.0`, `sentence-transformers==6.1.0` |
 
+**Modeli vezani za tacan commit (2026-12-13)** — do tada su paketi bili
+pinovani, a modeli ne (`vllm serve Qwen/...` i `BGEM3FlagModel("BAAI/bge-m3")`
+bez revizije skidaju trenutni `main`). Sada bootstrap skida snapshot
+`snapshot_download(..., revision=...)` i servisima daje lokalnu putanju
+(vLLM uz `--served-model-name`, pa se ime prema Lambdama ne menja):
+
+| model | revizija | poslednja izmena repoa |
+|---|---|---|
+| `Qwen/Qwen2.5-VL-7B-Instruct-AWQ` | `536a35794df8831aa814970ee8f89eff577e7718` | 2025-04-06 |
+| `BAAI/bge-m3` | `5617a9f61b028005a4858fdac845db406aefb181` | 2024-07-03 |
+
+Oba repoa su poslednji put menjana pre svih merenja, pa su to tacno modeli
+nad kojima su merenja radjena. ONNX kopija bge-m3 (~2GB) se vise ne skida.
+**Napisano, NIJE deploy-ovano ni provereno na GPU-u** (trazi deploy
+`RagModelServingStack` + jedno paljenje; proveriti u logu red `modeli: ...`
+i da Lambda dobija odgovor sa `model` = `Qwen/Qwen2.5-VL-7B-Instruct-AWQ`).
+Usput: backtick-ovi u komentarima unutar nenavodnicenog heredoc-a systemd
+jedinice su se IZVRSAVALI pri bootstrap-u (`ninja` -> "command not found",
+bezopasno) — zamenjeni navodnicima.
+
 Dva venv-a traze **razlicit torch** (2.13.0 naspram 2.14.0). To nije propust nego
 razlog zbog kog su razdvojeni — u zajednickom okruzenju jedan bi prepisao drugog.
 Razresavanje oba skupa provereno `pip install --dry-run` na samoj instanci, bez
@@ -343,8 +363,20 @@ sukoba.
   nema gradnje iz izvora — a Graviton je uz to oko petine jeftiniji.
 - **`_id` u OpenSearch-u je `chunk_id`.** Ponovni ingestion prepisuje dokumente
   umesto da ih duplira.
-- **EventBridge pravilo je filtrirano na `raw/`.** Bez filtera bi manifesti i
-  slike koje sam tok upisuje ponovo okidali ingestion, u beskonacnoj petlji.
+- **EventBridge pravilo je filtrirano na `raw/`.** Bez filtera bi svaki
+  manifest i slika koje sam tok upisuje pokrenuli novo izvrsavanje. Ono bi
+  palo odmah na ekstrakciji (prima samo PDF/DOCX), ali bi trosilo limit
+  konkurentnosti Lambdi i punilo istoriju neuspesima; prava beskonacna petlja
+  nastala bi tek kad bi neki korak upisao fajl koji ekstrakcija prihvata
+  (ispravljeno 2026-12-13; ranije je ovde pisalo "beskonacna petlja").
+- **`startedAt` u `ingestion-log`-u** dolazi iz `$$.Execution.StartTime`
+  (2026-12-13). Ranije ga tok nije prosledjivao, pa je FinalizeIngestion
+  upisivao trenutak upisa (razlika do `finishedAt` ~20 mikrosekundi). **Napisano, NIJE
+  deploy-ovano** (trazi deploy `RagIngestionStack`); stari zapisi ostaju takvi.
+- **Ponovni ingestion samo prepisuje, ne brise.** Ako nova verzija dokumenta
+  ima manje chunkova, visak stare ostaje u indeksu; brisanje iz `raw/` ne
+  brise iz indeksa. Merenja to ne dotice (domen se pravi od nule) — ide u
+  ogranicenja.
 - **Bulk vraca HTTP 200 i kad stavke ne prodju.** Greske su u telu, po stavci;
   `IndexChunks` ih izdvaja i dize glasno.
 - **Interface endpointi za `ec2` i `ssm` su u `search-stack`-u** (uhvaceno
@@ -586,6 +618,45 @@ GPU `g5.xlarge` u `1b` odmah; `ready` za ~12 min; ukupno upaljen 26 min.
 
 ### Faza 6 — UI (2026-09-26, deploy-ovano uz `RagQueryStack`)
 
+**Redizajn j. 10 (2026-12-13) — NAPISANO I LOKALNO PROVERENO, NIJE
+deploy-ovano.** Lazar je izabrao predlog C („Mapa linija“) sa podesavanjima
+iz A (canvas artefakt `33f2d0ef-1002-4c8e-9652-0cc66c4e9ad4`). Zamenjuje
+verziju od 23.11. opisanu ispod. Staticki ES moduli bez build koraka
+(`ui/js/*.js`; `ui/app.js` obrisan, u `.gitignore`-u `!ui/js/*.js`),
+sopstveni SVG grafici, samohostovani fontovi Atkinson Hyperlegible Next i
+Mono (`ui/fonts/`, OFL). Cetiri pogleda:
+
+- **Sistem** — dve linije (unos, upit) nad skladistima i GPU-om, stanice
+  sa opisom iz ovog fajla, odluke, sest stack-ova.
+- **Pitaj** — varijanta A/B/oba, svih 8 oblika pretrage, k 1-20. Mapa puta
+  pitanja (grane, spajanje, top-k, A/B), tabela izvora sa formulom
+  spajanja, prompt A/B, automatska dijagnoza, preglednik dokumenta (PDF
+  strana ili DOCX sa oznacenim delom, preuzimanje originala). SNIMLJENI
+  odgovori postoje samo za `dense_bm25` (A i B, `eval-2026-10-02`) i
+  `dense_bm25_sparse` (A), k = 5; svaki drugi oblik i k je pretraga iz
+  LOKALNE REPLIKE (`grane.json`), oznacena kao replika, bez odgovora.
+  Uzivo (veza podesena): za hibrid i po jedan `retrievalOnly` upit po grani,
+  stranica sklapa zbir i poredi ga sa sistemom. Snimak umesto odgovora samo
+  za status 0 ili >= 500, uvek oznacen.
+- **Rezultati merenja** — prolazi, grupe, McNemar 2x2, RAGAS, mreza 106
+  pitanja, krive Hit@k/MRR po k (replika) uz tacke sistema za k = 5,
+  pogresni navodi. Brojevi provereni prema `report.md` i tabeli replike.
+- **Tok dokumenta** — stvarna izvrsavanja od 2.10. (istorija Step
+  Functions-a, `export_ui_tok.py`), gantogram sa odbijenim pozivima (429) i
+  cekanjem odvojenim od rada, inspektor dela (tekst sa preklapanjem, tabela,
+  slika i opis, retke tezine, gusti vektor, najblizi delovi, dokument u
+  indeksu sa `s3://<bucket>/…`), ceo korpus odjednom.
+
+Provereno lokalno (staticki server, lazni API: uspeh, 403 bez snimka, 503
+sa snimkom; headless Chrome). **Za deploy (Lazar):** `cdk deploy
+RagQueryStack`, uz LOKALNO napravljen `ui/snimljeno/` (u .gitignore-u; tri
+izvoza u `evaluation/README.md`; `tokovi.json` samo do ~31.12.2026).
+`BucketDeployment` vise ne salje `pitanja.json` (stranica ga ne cita).
+Kartica „Posalji svoj dokument“ je za sada samo najava. **Faza 2 (trazi
+deploy):** prompt, `usage` i `finish_reason` u odgovoru Lambde; upload u
+`raw/` preko presigned linka i pracenje toka uzivo. **Faza 3 (GPU):**
+snimiti jos kombinacija, pustiti `compare_retrieval.py`.
+
 **Preradjeno 2026-11-23 (NIJE deploy-ovano)** po prototipu koji je Lazar
 odobrio: dva pogleda. „Pitaj“ = pitanje -> odgovor B -> izvori (slika i opis
 jedno pored drugog), A na zahtev, linija „privatno hostovano“ (model iz
@@ -644,9 +715,10 @@ bez build koraka. Hostuje je `RagQueryStack` na S3 website hosting-u.
 - **Retka grana je `neural_sparse` sa `query_tokens`**, ne zbir `rank_feature`
   upita sa `linear` funkcijom (`linear` je u ES dodat posle forka OpenSearch-a).
   **Neprovereno na domenu** — prva stvar za integracioni prolaz.
-- **Tekst prompta je IDENTICAN u A i B**; B samo dodaje originalnu sliku odmah
-  posle njenog captiona. Sistemski prompt zato ne pominje slike. Zakljucano
-  testom (`text_only(A) == text_only(B)`).
+- **Tekst prompta je IDENTICAN u A i B**; B samo dodaje originalnu sliku,
+  IZMEDJU zaglavlja svog izvora i captiona (od 2026-10-02; ranije odmah posle
+  captiona). Sistemski prompt zato ne pominje slike. Zakljucano testom
+  (`text_only(A) == text_only(B)`).
 - **Najvise 4 slike u B** (`--limit-mm-per-prompt {"image":4}`), prve po
   rangu; koje su stvarno poslate pise u `attachedImages` u `query-log`-u.
 - **`query-log` cuva sve sto bilo koji RAGAS sudija trazi** (pitanje, tacno
@@ -685,6 +757,168 @@ aws service-quotas get-service-quota --service-code ec2 \
   --quota-code L-DB2E81BA --region eu-central-1 --profile lazar-private \
   --query "Quota.Value" --output text
 ```
+
+### Natpis slike je odvojen od slike (nadjeno 2026-12-13) — NIJE MERENO
+
+Deo slike nosi SAMO caption VLM-a. Natpis iz dokumenta ("Slika 2. ...")
+ostaje u tekstu, a 7 od 28 natpisa je zaseban deo od 34-49 znakova (jedini tekst na
+strani sa slikom). U glavnom merenju (`eval-2026-10-02`) takav deo je u
+top-5 kod 15/106 pitanja, 3 puta na rangu 1. **KB4**: caption je TACAN
+("bookings: 41%"), ali slika nije u top-5 (dense+BM25); rang 1 je tekst koji
+NAJAVLJUJE sliku, rang 2 natpis; A i B "nije pronadjeno". Sa +sparse slika
+ulazi na rang 4. Kandidat: natpis i naslov dokumenta u tekst dela slike pre
+embedding-a. Uzrok NIJE izmeren; trazi novi ingestion i merenje (unapred
+prijavljeno), osnova se ne menja. U istom prolasku: `page` je None za SVE
+delove iz DOCX-a (29), ne samo slike; 13 od 23 tekstualna dela pune duzine
+preseceno je usred reci; 37 od 60 tekstualnih delova krace od 512 (deli se
+po stranici).
+
+### Tacnost captiona, izmereno nad indeksom (2026-12-13)
+
+Ad hoc skripte (nisu u repou): captioni iz `manifests/<dok>/embedded.json`
+naspram specifikacija iz `corpus/demo/documents*.py`.
+
+- Klasifikacija dijagram/grafikon: 28/28.
+- Dijagrami (13 sa `edges`; sekvenca nije ocenjena): 82 strelice -> 67 tacan
+  smer, 3 obrnuto, 12 izostavljeno; plus 7 izmisljenih strelica. Najlosije
+  arhitektura (2 obrnute, 2 izostavljene) i Kubernetes (2 izmisljene).
+- Grafikoni: ispisane vrednosti 51/55 (promasaj: 4 od 6 vrednosti grupisanih
+  stubica, opis dao samo Q1 -> KB3); multiline BEZ ispisanih vrednosti 24/24
+  tacno sa ose; Gantt sve `necitljivo` (pravilo radi, nista izmisljeno).
+- Odjek: "Pravila:" nijednom; placeholder iz sablona u 2/28 ("Legenda:
+  nazivi serija, ili nema", "Y osa: naziv, jedinica i opseg").
+- 56 pitanja "samo na slici", da li je `dokaz` (podniz) u captionu: 43 caption
+  ima i bio je u top-5 (A tacno 28), 5 ima ali nije vracen (A 1), 8 NEMA
+  (A 1/8, B 5/8). MO3: caption ima svih 24 tacne vrednosti, A "nije
+  pronadjeno", B pogresno — granica zakljucivanja 7B modela, ne captiona.
+
+### Lokalna replika pretrage (2026-12-13) — NIJE merenje sistema
+
+Za teoriju pretrage u artefaktu. Skripte su u repou (`evaluation/replica.py`,
+`replica_embed.py`, `replica_run.py fetch|validate|table|explain`; tok u
+`evaluation/README.md`, test `test_replica.py`). Replika izvrsava ISTO telo
+upita (`retrieval.build_search_body`) i ISTI pipeline
+(`pipelines.pipeline_definition`) kao sistem — test pada ako se doda oblik
+koji ne zna. Lokalni bge-m3 ima svoj venv (`.venv-replica`,
+`requirements-replica.txt`, Python 3.9). Posle prenosa ponovo pusteno: svi
+brojevi ispod isti. bge-m3 iste revizije lokalno (CPU, fp32); 109 delova iz
+`manifests/<dok>/embedded.json`; BM25 po Lucene 9 (k1 1.2, b 0.75,
+standardni analizator = UAX#29 + mala slova, norma duzine kao SmallFloat:
+78 reci -> 76); tacan kNN, ocena (1+cos)/2; retka kao FeatureField; min-max
+(najslabiji 0.001, max==min -> 1) i RRF kao neural-search 2.19.
+
+Provera prema `eval-2026-10-02`: dense_bm25 isti redosled 76/106, isti skup
+86; +sparse 83/89; BM25 138 od 140 delova iste normalizovane ocene (ostala
+dva su i u kNN grani). Razlika je vektor pitanja (CPU naspram GPU; kosinus
+vektora delova >= 0.9994; fp16 na CPU i MPS ne priblizava). KB4, A1, MR2, C5
+se poklapaju sa pravim sistemom do trece decimale.
+
+| oblik | sva Hit@5/MRR | tekst/tabela/vise (50) | samo na slici (56) |
+|---|---|---|---|
+| bm25 | 0.84 / 0.68 | 0.98 / 0.93 | 0.71 / 0.46 |
+| dense | 0.89 / 0.74 | 0.96 / 0.94 | 0.82 / 0.56 |
+| sparse | 0.92 / 0.74 | 1.00 / 0.96 | 0.86 / 0.54 |
+| dense_bm25 (pravo: 0.92/0.72, 0.98/0.94, 0.88/0.52) | 0.94 / 0.72 | 0.98 / 0.95 | 0.91 / 0.52 |
+| dense_bm25_sparse (pravo: 0.94/0.77, 1.00/0.95, 0.89/0.61) | 0.95 / 0.77 | 1.00 / 0.96 | 0.91 / 0.60 |
+| rrf / lex / deep | 0.92/0.71, 0.93/0.72, 0.93/0.73 | 0.98/0.95 sva tri | 0.86/0.49, 0.89/0.51, 0.89/0.54 |
+
+Mehanizam koji primeri pokazuju: min-max nad 5 pogodaka po grani razvlaci
+male razlike, pa deo koji nadje samo jedna grana ispada (KB4: slika 4. u kNN,
+sirovo 0.753 vs 0.817 -> norm. 0.051 -> 0.026; A1: tacna tabela 4. u BM25,
+0.062 < peti 0.082; obe vraca retka grana na rang 4). MR2: svaka rec pitanja
+u drugom padezu, BM25 promasuje, kNN prvi. C5: "aprilu" vs "apr". Pitanje KB4
+ima samo 10 retkih tokena (MAX_SPARSE_TERMS 64 se ne dostize). Ne zakljucivati
+iz replike; formalno poredjenje ostaje `compare_retrieval.py` na pravom sistemu.
+
+### Jedinica 7 — nalazi (2026-12-13), reseno isti dan
+
+- **`image_kind` (diagram | chart) sada ide kroz ceo put**: polje `keyword` u
+  semi (`index_init/index.py`), `to_document`, `parse_hits`, i `imageKind` u
+  kontekstima `query-log`-a. Svrha: greske nad dijagramima odvojiti od gresaka
+  nad grafikonima. Prompt nepromenjen (isti otisak). **Napisano, NIJE
+  deploy-ovano**: trazi `RagIngestionStack` i `RagQueryStack`; polje u semi
+  dobija tek sveze podignut domen (IndexInit ne menja postojece mapiranje).
+  Na starom indeksu bulk NE pada: sema nema `dynamic: strict`, pa se polje
+  mapira dinamicki (`text` + `.keyword`). Stari zapisi ga nemaju.
+- Komentar o `ingested_at` ispravljen (nista ga ne cita; razdvaja `evalRunId`).
+- 4 zaostale log grupe `RagSearchStack-IndexInitLogs*` OBRISANE (uz Lazarevu
+  potvrdu), sadrzaj pre toga izvezen u
+  `docs/dokazi/indexinit-log-grupe-2026-09-26_10-01.log` (lokalno; ukljucuje
+  traceback SSL EOF incidenta 26.9.). Mehanizam ostaje: posle brisanja
+  stack-a Lambda isporuci log `Delete` odgovora i ponovo napravi grupu, pa
+  svako rusenje `RagSearchStack`-a ostavi jednu novu.
+- Indeksiranje 2.10 (istorija Step Functions-a): 22 izvrsavanja, 109/109,
+  0 ponavljanja; 13x 0.16-0.63 s, 9x 3.0-9.2 s (verovatno hladan start;
+  IndexChunks logovi se cuvaju 14 dana, istekli); ceo korpus 79 s. Istorija
+  izvrsavanja se cuva 90 dana: prolazi od 2.10 isticu ~31.12.2026.
+- Stranica nudi 2 oblika pretrage i fiksno k=5; API vec prima svih 8 i k 1-20.
+  (Reseno redizajnom j. 10: stranica nudi svih 8 i k 1-20 — vidi Faza 6.)
+
+### Jedinica 8 i teorija GPU sloja — nalazi (2026-12-13)
+
+Izracunato iz konfiguracije i zaglavlja safetensors fajlova pinovanih revizija
+i iz `query-log`-a glavnog merenja; nista nije mereno na GPU-u.
+
+- **Tezine Qwen-a su 6.45 GiB, ne ~5 GB**: AWQ (W4A16, grupa 128) kvantizuje
+  samo jezicke slojeve; vizuelni enkoder, `embed_tokens` i `lm_head` ostaju u
+  bf16. Ceo model je ~2.4x manji od bf16 (6.92 GB vs 16.6 GB), ne "oko cetiri
+  puta" — rad 5.3.3 to tvrdi netacno (NIJE ispravljeno u radu, Lazar odlucuje).
+  Komentari u `vllm-bootstrap.sh` ispravljeni (samo komentari; ulaze u sledeci
+  deploy `RagModelServingStack`).
+- **Budzet vLLM-a**: 0.62 x 23028 = 14277 MiB; tezine ~6603 MiB, ostaje
+  <= 7674 MiB za KV, aktivacije i CUDA grafove. KV: 56 KiB/token (28 slojeva,
+  4 KV glave x 128, GQA; bez GQA 392 KiB), pun zahtev 16384 tokena = 896 MiB.
+  Izmereno 12549 MiB UKUPNO (oba procesa) je MANJE od samog limita vLLM-a —
+  neobjasnjivo bez loga (velicina KV keša nije zabelezena).
+- **Dekodiranje je ograniceno propusnoscu memorije**: plafon ~7.5 ms/token
+  (4.49 GB po tokenu / 600 GB/s), izmereno 10.6 ms (~70% plafona). Prefill
+  ~0.19 ms/token; medijana A ~483 ms se slaze sa 190 + 300 ms.
+- Slika 1308x852 -> 1316x840 = 1410 vizuelnih tokena (28x28 px po tokenu);
+  najgori slucaj k=20 sa 4 slike ~11000 tokena < 16384.
+- `generation_config.json` pinovane revizije ima `repetition_penalty` 1.05;
+  da li ga vLLM 0.29 primenjuje uz nasu temperaturu 0 — NEPROVERENO (rad 4.4.5
+  pominje samo temperaturu).
+- Hladan prvi upit (j. 8): pretraga 3.27 s (dva SSM citanja, prvi DNS, prvi
+  upit nad sveze punjenim indeksom). TLS nije samo hladan: urllib otvara novu
+  vezu pri SVAKOJ pretrazi (deo ~45 ms). Hladan start ~0.55 s. Endpoint iz SSM
+  se kesira u Lambdi: posle novog podizanja domena topla Lambda moze imati star
+  endpoint (rizik nizak; prvi upit padne, novi kontejner cita sveze).
+
+**Pri sledecem paljenju GPU-a zabeleziti** (iz `journalctl`, bez izmena
+konfiguracije pre zavrsetka merenja): velicinu KV keša ("GPU KV cache size" /
+"Maximum concurrency"), izabrani AWQ kernel (`awq` vs `awq_marlin`), da li su
+ukljuceni prefix caching i chunked prefill, da li vLLM primenjuje
+`generation_config` (`repetition_penalty`), `nvidia-smi` po procesu, red
+`modeli:` (pinovane revizije), i koji dtype je stvarno izabran (model je
+zapisan u bf16, a AWQ kernel `awq` radi u fp16, pa vLLM verovatno prebacuje).
+
+### Jedinica 9 — nalazi (2026-12-13); 1 i 3 uradjeni, 2 i 4 cekaju deploy
+
+Iz koda i `query-log`-a glavnog merenja; nista nije menjano.
+
+- Glavno merenje: 4 slike medju 5 delova najvise (3 pitanja), pa granica od 4
+  slike nijednom nije presudila; najduzi odgovor 390 tokena (granica 512 nije
+  dostignuta). **K1 A je petlja ponavljanja** (ista recenica 5x) pri
+  temperaturi 0; sudija faithfulness 1.0, answer_accuracy 0; uzrok netacnosti
+  je pretraga (tabela faza nije u top-5, jeste ometac `roadmap-2027`).
+- Model iz sistemskog prompta (bez dijakritika) prepisuje "nije pronadjen".
+  NE menjati: novi otisak = novo merenje.
+- Predlozi: (1) zastareo naziv `test_b_salje_sliku_odmah_posle_njenog_captiona`
+  (slika je sada IZMEDJU zaglavlja i opisa; isto zastarelo u "Faza 5 — odluke")
+  i `unittest.main()` usred `test_prompting.py`; (2) beleziti `usage` i
+  `finish_reason` iz vLLM odgovora (trazi deploy `RagQueryStack`, otisak isti);
+  (3) "zlatni" test koji zakljucava tacan oblik poruke uz otisak `986c82675573`
+  (otisak ne pokriva "Izvori:", zaglavlja, "Pitanje:", MAX_IMAGES ni parametre
+  generisanja); (4) point-in-time recovery za `query-log` (trazi deploy
+  `RagStorageStack`).
+- **Uradjeno (1 i 3, bez deploy-a):** test preimenovan u
+  `test_b_salje_sliku_izmedju_zaglavlja_i_opisa` (proverava i deo posle
+  slike), `unittest.main()` na kraju fajla; `ZlatniOblikTest` zakljucava tacan
+  oblik poruke A i B za fiksan ulaz, otisak `986c82675573`, `MAX_IMAGES` 4 i
+  parametre generisanja (iz izvornog koda preko `ast`: `temperature` 0.0,
+  kljucevi zahteva, `MAX_ANSWER_TOKENS` "512", handler ne salje temperaturu).
+  Proveren mutacijom (izmena `_PART_END` obara test). Komentar uz
+  `PROMPT_FORMAT` kaze kad se povecava (samo komentar; otisak isti). Testova 209.
 
 ## Sledeci korak
 

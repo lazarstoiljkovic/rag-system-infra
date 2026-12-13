@@ -219,6 +219,10 @@ export class IngestionStack extends cdk.Stack {
       payload: sfn.TaskInput.fromObject({
         documentId: sfn.JsonPath.stringAt('$.documentId'),
         sourceUri: sfn.JsonPath.stringAt('$.sourceUri'),
+        // Pravi pocetak izvrsavanja, iz konteksta Step Functions-a. Bez ovoga
+        // FinalizeIngestion postavlja startedAt na trenutak upisa, pa se od
+        // finishedAt razlikuje za mikrosekunde (nadjeno 2026-12-13).
+        startedAt: sfn.JsonPath.stringAt('$$.Execution.StartTime'),
         total: sfn.JsonPath.numberAt('$.total'),
         counts: sfn.JsonPath.objectAt('$.counts'),
         indexed: sfn.JsonPath.numberAt('$.indexResult.indexed'),
@@ -255,8 +259,12 @@ export class IngestionStack extends cdk.Stack {
 
     // --- okidac ----------------------------------------------------------
     // S3 -> EventBridge -> Step Functions, filtrirano na `raw/`. Bez filtera
-    // bi i manifesti i slike koje sam tok upisuje ponovo okidali ingestion,
-    // u beskonacnoj petlji.
+    // bi svaka slika i svaki manifest koje sam tok upisuje (sedam upisa za
+    // dokument sa dve slike) pokrenuli novo izvrsavanje. Danas bi ono palo
+    // odmah na ekstrakciji, jer ona prima samo PDF i DOCX, ali bi trosilo
+    // limit konkurentnosti Lambdi pravoj obradi i punilo istoriju neuspesima.
+    // Prava beskonacna petlja nastala bi cim bi neki korak upisao fajl koji
+    // ekstrakcija prihvata. Filter je prva odbrana, provera formata druga.
     new events.Rule(this, 'RawUploadRule', {
       description: 'Novi dokument u raw/ pokrece ingestion',
       eventPattern: {

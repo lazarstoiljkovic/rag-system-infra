@@ -74,6 +74,66 @@ Pipeline-i za RRF i lex su eksperimentalni: ako ih domen odbije, `IndexInit`
 to upiše u log i deploy ide dalje, a merenje tog oblika pada sa greškom u
 `query-log`-u.
 
+## Lokalna replika pretrage (bez GPU-a i bez OpenSearch-a)
+
+Za objašnjavanje, ne za merenje: „zašto je ovaj deo ispao iz top-5“.
+`replica.py` izvršava isto telo upita koje šalje QueryHandler i isti pipeline
+koji pravi IndexInit, nad delovima iz `embedded.json` (BM25 po Lucene-u,
+tačan kNN, retka grana, min-max i RRF kao neural-search 2.19). Razlika prema
+sistemu je samo vektor pitanja: lokalni bge-m3 (ista revizija) na CPU-u u
+fp32, a servis na GPU-u u fp16.
+
+```bash
+# 1. delovi iz S3 -> results/replica/chunks.json (samo čitanje, ne traži GPU)
+evaluation/.venv/bin/python evaluation/replica_run.py fetch
+# 2. vektori pitanja lokalno (posebno okruženje; model ~2.3GB u HF kešu)
+python3 -m venv evaluation/.venv-replica
+evaluation/.venv-replica/bin/pip install -r evaluation/requirements-replica.txt
+evaluation/.venv-replica/bin/python evaluation/replica_embed.py --check-chunks
+# 3. provera prema glavnom merenju, tabela svih oblika, objašnjenje pitanja
+evaluation/.venv/bin/python evaluation/replica_run.py validate
+evaluation/.venv/bin/python evaluation/replica_run.py table
+evaluation/.venv/bin/python evaluation/replica_run.py explain KB4 A1 MR2 C5
+```
+
+Stanje 2026-12-13: prema `eval-2026-10-02` isti redosled top-5 za 76 od 106
+pitanja i isti skup za 86. Za `-sparse` je to 83 i 89. Od 140 delova koje
+je našla samo BM25 grana, 138 ima istu ocenu kao u logu. Vektori delova se
+poklapaju sa GPU-om na kosinus ≥ 0.9994. Brojevi iz `table` služe kao
+ilustracija. Za rad se oblici pretrage porede kroz `compare_retrieval.py` nad
+prolazima pravog sistema (odeljak iznad).
+
+## Snimak za korisničku stranicu (`ui/snimljeno/`)
+
+Stranica (`ui/`) radi i bez podignutog sistema: pitanja iz skupa pokazuje iz
+snimka merenja, a prikazi „Rezultati merenja“ i „Tok dokumenta“ su u celosti
+iz snimka. Snimak je u .gitignore-u, pa ga posle kloniranja treba napraviti
+pre `cdk deploy RagQueryStack` (`BucketDeployment` šalje ceo `ui/`, sa
+snimkom). Tri izvoza, svaki sa svojim zavisnostima:
+
+```bash
+# 0. preduslov: results/eval-* (fetch_log + ragas_eval) i results/replica/
+#    (replica_run.py fetch, replica_embed.py) — vidi odeljke iznad
+# 1. merenja, delovi, grane replike, gusti vektori (bez AWS-a). Imena retkih
+#    tokena iz tokenizer.json bge-m3 pinovane revizije; podrazumevano iz HF
+#    keša koji puni replica_embed.py, inače --tokenizer <putanja>
+evaluation/.venv/bin/python evaluation/export_ui.py
+# 2. stranice dokumenata i položaj svakog dela (bez AWS-a; PyMuPDF i
+#    python-docx iz Lambde + Pillow, posebno okruženje — vidi zaglavlje skripte).
+#    Pada ako delovi nisu doslovno isti kao u indeksu.
+/tmp/dok-venv/bin/python evaluation/export_ui_dokumenti.py
+# 3. vremena unosa iz istorije Step Functions-a (samo čitanje)
+AWS_PROFILE=lazar-private evaluation/.venv/bin/python evaluation/export_ui_tok.py --date 2026-10-02
+```
+
+**Rok za korak 3:** Step Functions čuva istoriju 90 dana, pa izvršavanja od
+2. 10. 2026. ističu oko 31. 12. 2026. Posle toga `tokovi.json` može nastati
+samo iz novog unosa korpusa.
+
+U snimak ne ulazi ništa što otkriva nalog (broj naloga, ime bucket-a, ARN-ovi,
+adrese); `image_ref` se na stranici prikazuje kao `s3://<bucket>/…`. Javni su
+snimljeni odgovori, slike i originali dokumenata — korpus je sintetički.
+
 ## Šta se meri
 
 | Metrika | Izvor | Napomena |

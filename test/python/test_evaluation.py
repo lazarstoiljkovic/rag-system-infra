@@ -251,22 +251,45 @@ class CompareRetrievalTest(unittest.TestCase):
     def test_snimak_za_stranicu(self):
         import export_ui
         questions = [{"id": "Q1", "pitanje": "p", "odgovor": "o", "tip": "grafikon",
-                      "samo_na_slici": True, "dokumenti": ["d1"]}]
+                      "samo_na_slici": True, "dokumenti": ["d1"], "dokaz": ["529"]}]
         ctx = [{"rank": 1, "score": 1.0, "chunkId": "d1#00001", "chunkType": "image", "text": "opis",
                 "imageRef": "images/d1/000.png", "documentId": "d1", "page": 2}]
         log = [{"queryId": v, "createdAt": "2026-10-02T10:00:00+00:00", "model": "m", "contexts": ctx,
-                "answer": "x [1]", "attachedImages": ["images/d1/000.png"] if v == "qb" else [],
+                "answer": "U junu, 529. [1]" if v == "qb" else "maj [1]", "k": "5",
+                "attachedImages": ["images/d1/000.png"] if v == "qb" else [],
                 "latencyMs": {"total": 1234.5}} for v in ("qa", "qb")]
         manifest = [{"id": "Q1", "variant": "A", "queryId": "qa"}, {"id": "Q1", "variant": "B", "queryId": "qb"}]
-        scores = [{"id": "Q1", "variant": "B", "answer_accuracy": 1.0}]
-        snap = export_ui.build_snapshot(questions, manifest, log, scores, "r")
-        q = snap["questions"][0]
-        self.assertEqual(snap["date"], "2026-10-02")
-        self.assertEqual(q["ctx"], [["d1#00001", 1.0]])
-        self.assertEqual(snap["chunks"]["d1#00001"]["img"], "d1__000.png")
-        self.assertEqual(q["B"]["att"], ["d1__000.png"])
-        self.assertIsNone(q["A"]["acc"])
-        self.assertEqual(q["B"]["ms"], {"total": 1234})
+        scores = [{"id": "Q1", "variant": "B", "answer_accuracy": "1.0"}]
+        run = export_ui.build_run("r", questions, manifest, log, scores, {"d1#00001": "opis"})
+        row = run["rows"]["Q1"]
+        self.assertEqual(run["date"], "2026-10-02")
+        self.assertEqual(run["variants"], ["A", "B"])
+        self.assertEqual(run["k"], 5)
+        self.assertEqual(row["ctx"], [["d1#00001", 1.0]])
+        self.assertEqual(row["rank"], 1)
+        self.assertEqual(row["B"]["att"], ["d1__000.png"])
+        self.assertNotIn("acc", row["A"])
+        self.assertEqual(row["B"]["acc"], 1.0)
+        self.assertEqual(row["B"]["ms"], {"total": 1234})
+        self.assertEqual((row["A"]["dokaz"], row["B"]["dokaz"]), (False, True))
+        self.assertEqual(run["texts"], {})
+
+    def test_snimak_cuva_tekst_koji_se_razlikuje_od_indeksa(self):
+        import export_ui
+        questions = [{"id": "Q1", "pitanje": "p", "odgovor": "o", "tip": "tekst", "dokumenti": ["d1"]}]
+        log = [{"queryId": "qa", "contexts": [_ctx(1, "d1")], "answer": ""}]
+        manifest = [{"id": "Q1", "variant": "A", "queryId": "qa"}]
+        run = export_ui.build_run("r", questions, manifest, log, [], {})
+        self.assertEqual(run["variants"], ["A"])
+        self.assertEqual(len(run["texts"]), 1)
+
+    def test_dokaz_bez_tacaka_i_zareza(self):
+        from export_ui import has_evidence
+        # tacke postaju razmaci, pa "2840000" nije isto sto i "2.840.000"
+        self.assertFalse(has_evidence("Ukupno 2.840.000 EUR.", ["2840000"]))
+        self.assertTrue(has_evidence("Ukupno 2.840.000 EUR.", ["2 840 000"]))
+        self.assertTrue(has_evidence("Port je 8102.", ["8102"]))
+        self.assertFalse(has_evidence("", ["8102"]))
 
     def test_snimak_odbija_razlicitu_pretragu(self):
         import export_ui
@@ -274,7 +297,7 @@ class CompareRetrievalTest(unittest.TestCase):
         log = [{"queryId": v, "contexts": [_ctx(1, d)], "answer": ""} for v, d in (("qa", "d1"), ("qb", "d2"))]
         manifest = [{"id": "Q1", "variant": "A", "queryId": "qa"}, {"id": "Q1", "variant": "B", "queryId": "qb"}]
         with self.assertRaises(ValueError):
-            export_ui.build_snapshot(questions, manifest, log, [], "r")
+            export_ui.build_run("r", questions, manifest, log, [], {})
 
     def test_osnova_mora_biti_medju_prolazima(self):
         import compare_retrieval

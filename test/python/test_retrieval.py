@@ -160,7 +160,8 @@ class ParseHitsTest(unittest.TestCase):
         response = {"hits": {"hits": [
             {"_id": "d#00005", "_score": 0.9, "_source": {
                 "chunk_id": "d#00005", "chunk_type": "image", "text": "caption",
-                "image_ref": "images/d/000.png", "document_id": "d", "page": 2}},
+                "image_ref": "images/d/000.png", "image_kind": "diagram",
+                "document_id": "d", "page": 2}},
             {"_id": "d#00000", "_score": 0.4, "_source": {
                 "chunk_id": "d#00000", "chunk_type": "table", "text": "| a |"}},
         ]}}
@@ -168,6 +169,8 @@ class ParseHitsTest(unittest.TestCase):
         self.assertEqual([c["rank"] for c in contexts], [1, 2])
         self.assertEqual(contexts[0]["image_ref"], "images/d/000.png")
         self.assertIsNone(contexts[1]["image_ref"])
+        self.assertEqual(contexts[0]["image_kind"], "diagram")
+        self.assertIsNone(contexts[1]["image_kind"])
 
     def test_prazan_odgovor(self):
         self.assertEqual(parse_hits({}), [])

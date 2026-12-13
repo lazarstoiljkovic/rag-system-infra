@@ -178,6 +178,7 @@ def parse_hits(response: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "chunk_type": source.get("chunk_type"),
                 "text": source.get("text", ""),
                 "image_ref": source.get("image_ref"),
+                "image_kind": source.get("image_kind"),
                 "document_id": source.get("document_id"),
                 "page": source.get("page"),
             }

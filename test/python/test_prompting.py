@@ -1,5 +1,6 @@
 """Testovi za prompt generatora, varijante A i B."""
 
+import ast
 import os
 import sys
 import unittest
@@ -48,11 +49,15 @@ class AblacijaTest(unittest.TestCase):
         self.assertFalse(any(p["type"] == "image_url" for p in parts))
         self.assertEqual(attached, [])
 
-    def test_b_salje_sliku_odmah_posle_njenog_captiona(self):
+    def test_b_salje_sliku_izmedju_zaglavlja_i_opisa(self):
+        # Od 2026-10-02 (PROMPT_FORMAT 2) slika ide IZMEDJU zaglavlja svog
+        # izvora i opisa, a ne posle opisa: tako ne stoji odmah ispred
+        # zaglavlja sledeceg izvora.
         messages, attached = build_messages("q", CONTEXTS, VARIANT_B, URLS)
         parts = messages[1]["content"]
         idx = next(i for i, p in enumerate(parts) if p["type"] == "image_url")
         self.assertTrue(parts[idx - 1]["text"].startswith("[2] (slika, opis"))
+        self.assertTrue(parts[idx + 1]["text"].startswith("Veze: Klijent SDK"))
         self.assertEqual(attached, ["images/d/000.png"])
 
     def test_sistemski_prompt_ne_pominje_slike(self):
@@ -95,9 +100,6 @@ class OblikPorukaTest(unittest.TestCase):
         self.assertEqual(len(prompt_fingerprint()), 12)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class PartSeparationTest(unittest.TestCase):
     """
@@ -133,3 +135,103 @@ class PartSeparationTest(unittest.TestCase):
             self.assertNotEqual(before, prompting.prompt_fingerprint())
         finally:
             prompting.PROMPT_FORMAT -= 1
+
+
+# Otisak glavnog merenja (eval-2026-10-02) i proveri (eval-2026-10-02b ima
+# drugi sistemski prompt, pa i drugi otisak).
+GLAVNI_OTISAK = "986c82675573"
+
+_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+_ZLATNI_KONTEKSTI = [
+    {"rank": 1, "chunk_type": "text", "text": "  Port je 8102.\n", "image_ref": None,
+     "document_id": "d1", "page": 1},
+    {"rank": 2, "chunk_type": "image", "text": "Komponente: a, b", "image_ref": "images/d2/000.png",
+     "document_id": "d2", "page": None},
+    {"rank": 3, "chunk_type": "table", "text": "| a | b |", "image_ref": None,
+     "document_id": "d3", "page": 2},
+]
+
+
+def _txt(text):
+    return {"type": "text", "text": text}
+
+
+_ZLATNA_PORUKA_A = [
+    _txt("Izvori:\n\n"),
+    _txt("[1] (tekst, d1, str. 1)\n"),
+    _txt("Port je 8102.\n\n"),
+    _txt("[2] (slika, opis, d2)\n"),
+    _txt("Komponente: a, b\n\n"),
+    _txt("[3] (tabela, d3, str. 2)\n"),
+    _txt("| a | b |\n\n"),
+    _txt("Pitanje: Koji je port?"),
+]
+_ZLATNA_PORUKA_B = (_ZLATNA_PORUKA_A[:4]
+                    + [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+                    + _ZLATNA_PORUKA_A[4:])
+
+_PORUKA = (
+    "Oblik onoga sto model dobija je promenjen, a otisak prompta to ne bi "
+    "zabelezio. Ako je izmena namerna: povecaj PROMPT_FORMAT u prompting.py, "
+    "upisi novi oblik i novi otisak u ovaj test, i racunaj da zapisi u "
+    "query-log-u sa starim otiskom vise nisu uporedivi sa novim."
+)
+
+
+class ZlatniOblikTest(unittest.TestCase):
+    """
+    Zakljucava TACNO ono sto je model dobijao u glavnom merenju.
+
+    Otisak prompta racuna se samo iz sistemskog prompta i PROMPT_FORMAT.
+    Izmena svega ostalog ("Izvori:", zaglavlja, razmaci, "Pitanje:", broj
+    slika, parametri generisanja) ne bi promenila otisak, pa bi se novi prolaz
+    u query-log-u predstavio kao uporediv sa starim. Ovi testovi tada padaju.
+    """
+
+    def test_otisak_glavnog_merenja(self):
+        self.assertEqual(prompt_fingerprint(), GLAVNI_OTISAK, _PORUKA)
+
+    def test_tacan_oblik_poruke_a(self):
+        messages, attached = build_messages(" Koji je port? ", _ZLATNI_KONTEKSTI, VARIANT_A, {})
+        self.assertEqual(messages, [{"role": "system", "content": SYSTEM_PROMPT},
+                                    {"role": "user", "content": _ZLATNA_PORUKA_A}], _PORUKA)
+        self.assertEqual(attached, [])
+
+    def test_tacan_oblik_poruke_b(self):
+        urls = {"images/d2/000.png": "data:image/png;base64,AAAA"}
+        messages, attached = build_messages(" Koji je port? ", _ZLATNI_KONTEKSTI, VARIANT_B, urls)
+        self.assertEqual(messages, [{"role": "system", "content": SYSTEM_PROMPT},
+                                    {"role": "user", "content": _ZLATNA_PORUKA_B}], _PORUKA)
+        self.assertEqual(attached, ["images/d2/000.png"])
+
+    def test_najvise_cetiri_slike(self):
+        self.assertEqual(MAX_IMAGES, 4, _PORUKA)
+
+    def test_parametri_generisanja(self):
+        # Citaju se iz izvornog koda (ast), jer inference.py i handler.py
+        # uvoze boto3, koga lokalni testovi nemaju.
+        def tree(*parts):
+            with open(os.path.join(_ROOT, *parts), encoding="utf-8") as f:
+                return ast.parse(f.read())
+
+        chat = next(n for n in ast.walk(tree("lambda", "common", "inference.py"))
+                    if isinstance(n, ast.FunctionDef) and n.name == "chat_completion")
+        names = [a.arg for a in chat.args.args][-len(chat.args.defaults):]
+        defaults = dict(zip(names, [ast.literal_eval(d) for d in chat.args.defaults]))
+        self.assertEqual(defaults["temperature"], 0.0, _PORUKA)
+        payload = next(n.value for n in ast.walk(chat) if isinstance(n, ast.Assign)
+                       and getattr(n.targets[0], "id", None) == "payload")
+        self.assertEqual(sorted(ast.literal_eval(k) for k in payload.keys),
+                         ["max_tokens", "messages", "model", "temperature"], _PORUKA)
+
+        handler = tree("lambda", "query_handler", "handler.py")
+        limit = next(n.value for n in ast.walk(handler) if isinstance(n, ast.Assign)
+                     and getattr(n.targets[0], "id", None) == "MAX_ANSWER_TOKENS")
+        self.assertEqual(ast.literal_eval(limit.args[0].args[1]), "512", _PORUKA)
+        call = next(n for n in ast.walk(handler) if isinstance(n, ast.Call)
+                    and getattr(n.func, "id", None) == "chat_completion")
+        self.assertEqual(sorted(k.arg for k in call.keywords), ["max_tokens", "timeout"], _PORUKA)
+
+
+if __name__ == "__main__":
+    unittest.main()

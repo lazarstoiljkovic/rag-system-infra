@@ -84,6 +84,12 @@ def _index_definition() -> dict:
                 # Metapodaci i trag do originala.
                 "image_ref": {"type": "keyword"},
                 "chunk_type": {"type": "keyword"},   # text | table | image
+                # Vrsta slike iz CaptionChunk-a (diagram | chart), samo za delove
+                # slika. Ne ulazi u pretragu ni u prompt; sluzi analizi rezultata
+                # (greske nad dijagramima naspram gresaka nad grafikonima) i
+                # eventualnom filteru. Dodato 2026-12-13: IndexInit ne menja
+                # mapiranje postojeceg indeksa, pa polje dobija tek novi domen.
+                "image_kind": {"type": "keyword"},
                 "document_id": {"type": "keyword"},
                 "chunk_id": {"type": "keyword"},
                 "source_uri": {"type": "keyword"},

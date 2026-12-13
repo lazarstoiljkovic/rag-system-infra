@@ -66,6 +66,8 @@ def build_log_item(
                 "chunkType": c.get("chunk_type"),
                 "text": c.get("text", ""),
                 "imageRef": c.get("image_ref"),
+                # diagram | chart; nema ga u zapisima pre 2026-12-13.
+                "imageKind": c.get("image_kind"),
                 "documentId": c.get("document_id"),
                 "page": c.get("page"),
             }
